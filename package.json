@@ -61,6 +61,7 @@
       "nango"
     ],
     "dependencies": [],
-    "consumes": []
+    "consumes": [],
+    "mcpPrimitivePrefixes": ["a2a_"]
   }
 }
