@@ -62,6 +62,8 @@
     ],
     "dependencies": [],
     "consumes": [],
-    "mcpPrimitivePrefixes": ["a2a_"]
+    "mcpPrimitivePrefixes": ["a2a_"],
+    "connectionKeys": ["a2aServer"],
+    "uiSurface": "bundled-react"
   }
 }
