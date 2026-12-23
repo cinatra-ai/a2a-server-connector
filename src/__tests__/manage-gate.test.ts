@@ -1,74 +1,163 @@
 /**
- * Security proof: addA2AConnectionAction and removeA2AConnectionAction call
- * requireExtensionAction("@cinatra-ai/a2a-server-connector", "manage") as their
- * FIRST executable statement. They write or remove a connection record and an
- * external agent template row, so an unprivileged caller must not reach them.
- * The host-injected provider is resolved only AFTER the gate.
+ * Security proof, by behaviour: adding and removing an A2A connection run
+ * behind the host's manage guard.
+ *
+ * The two server actions are not exported: they are the `action` of the two
+ * forms that the setup page renders. The test takes them from the element tree
+ * `A2AServerConnectorPageImpl` returns (the form that carries the field
+ * `baseUrl`, and the form that carries the field `connectionId`) and calls
+ * them. The guard is the REAL `requireExtensionAction` of the extension SDK
+ * with a recording guard bound to its host slot. The connection provider, the
+ * network and the redirect record their calls. For each action:
+ *   - the guard denies: the action rejects with the guard's error and the guard
+ *     call is the only recorded call (so the guard also comes first and is
+ *     awaited);
+ *   - no guard is bound: the action rejects and nothing is called;
+ *   - the guard allows: it was asked for "manage" on this package, once and
+ *     first, and the write IS reached (so the two denials prove something).
  *
  * Where it runs: this repository's own CI skips its tests (it declares host
  * packages as optional peers), and the host's extension suites run them at the
  * commit the host pins.
  */
-import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import {
+  type A2AConnectionProvider,
+  _resetA2AConnectionProviderForTests,
+  _resetExtensionActionGuardForTests,
+  setA2AConnectionProvider,
+  setExtensionActionGuard,
+} from "@cinatra-ai/sdk-extensions";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-/** This package's own `src/`, relative to this test file. */
-const SRC = join(dirname(fileURLToPath(import.meta.url)), "..");
+const PACKAGE_NAME = "@cinatra-ai/a2a-server-connector";
+const DENIED = "denied by the host guard";
 
-function extractFunctionBody(source: string, fnName: string): string {
-  // These actions are non-exported inline form actions (`async function …`) co-located
-  // with the render component, so match `async function` (covers `export` too).
-  const marker = `async function ${fnName}`;
-  const start = source.indexOf(marker);
-  if (start === -1) throw new Error(`fn ${fnName} not found`);
-  let i = source.indexOf("{", start);
-  const bodyStart = i;
-  let depth = 0;
-  for (; i < source.length; i++) {
-    if (source[i] === "{") depth++;
-    else if (source[i] === "}") {
-      depth--;
-      if (depth === 0) break;
-    }
-  }
-  return source.slice(bodyStart + 1, i);
+/** Every call on a port, in order. */
+const { calls, REDIRECT } = vi.hoisted(() => ({
+  calls: [] as Array<{ port: string; args: unknown[] }>,
+  REDIRECT: "test redirect",
+}));
+
+vi.mock("server-only", () => ({}));
+// Next's redirect ends an action by throwing.
+vi.mock("next/navigation", () => ({
+  redirect: (...args: unknown[]) => {
+    calls.push({ port: "redirect", args });
+    throw new Error(REDIRECT);
+  },
+}));
+
+import { A2AServerConnectorPageImpl } from "../a2a-server-setup-impl";
+
+type ServerAction = (formData: FormData) => Promise<void>;
+type Element = { type: unknown; props: Record<string, unknown> };
+
+/** Every React element inside a node, wherever a prop carries it. */
+function elementsIn(node: unknown): Element[] {
+  if (Array.isArray(node)) return node.flatMap(elementsIn);
+  if (!node || typeof node !== "object" || !("props" in node)) return [];
+  const element = node as Element;
+  return [element, ...Object.values(element.props).flatMap(elementsIn)];
 }
 
-function firstExecutableStatement(body: string): string {
-  let s = body;
-  for (;;) {
-    const before = s;
-    s = s.replace(/^\s+/, "");
-    if (s.startsWith("//")) {
-      const nl = s.indexOf("\n");
-      s = nl === -1 ? "" : s.slice(nl + 1);
-    } else if (s.startsWith("/*")) {
-      const end = s.indexOf("*/");
-      s = end === -1 ? "" : s.slice(end + 2);
-    } else if (s.startsWith('"use server"') || s.startsWith("'use server'")) {
-      // These actions live in the same file as the render component, so each is
-      // marked with an INLINE "use server" directive — not an executable statement.
-      const semi = s.indexOf(";");
-      s = semi === -1 ? "" : s.slice(semi + 1);
-    }
-    if (s === before) break;
-  }
-  return s;
+/** The action of the one rendered form that carries the named field. */
+async function actionOfFormWith(field: string): Promise<ServerAction> {
+  const page = await A2AServerConnectorPageImpl({
+    ctx: { nango: { listConnectionRecords: async () => [{ connectionId: "peer-1" }] } },
+  } as unknown as Parameters<typeof A2AServerConnectorPageImpl>[0]);
+  const forms = elementsIn(page).filter(
+    (element) =>
+      element.type === "form" &&
+      elementsIn(element.props.children).some((child) => child.props.name === field),
+  );
+  expect(forms, `one form carries the field "${field}"`).toHaveLength(1);
+  return forms[0]!.props.action as ServerAction;
 }
 
-const SOURCE = readFileSync(
-  join(SRC, "a2a-server-setup-impl.tsx"),
-  "utf-8",
-);
-const GATE = `requireExtensionAction("@cinatra-ai/a2a-server-connector", "manage")`;
+function bindGuard(answer: "allows" | "denies") {
+  setExtensionActionGuard(async (...args) => {
+    calls.push({ port: "guard", args });
+    // Settles on a later tick, so an action that does not await it goes on.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (answer === "denies") throw new Error(DENIED);
+  });
+}
 
-describe("a2a-server connection actions — extension manage gate", () => {
-  for (const fnName of ["addA2AConnectionAction", "removeA2AConnectionAction"]) {
-    it(`${fnName}: the FIRST executable statement is the requireExtensionAction manage gate`, () => {
-      const body = extractFunctionBody(SOURCE, fnName);
-      expect(firstExecutableStatement(body).startsWith(`await ${GATE};`)).toBe(true);
-    });
-  }
+beforeEach(() => {
+  calls.length = 0;
+  _resetExtensionActionGuardForTests();
+  const record =
+    (port: string, answer?: unknown) =>
+    async (...args: unknown[]) => {
+      calls.push({ port, args });
+      return answer;
+    };
+  setA2AConnectionProvider({
+    providerConfigKeyFor: (...args: unknown[]) => {
+      calls.push({ port: "providerConfigKeyFor", args });
+      return "a2a-config";
+    },
+    importConnection: record("importConnection", {}),
+    saveConnectionRecord: record("saveConnectionRecord"),
+    deleteConnection: record("deleteConnection"),
+    removeConnectionRecord: record("removeConnectionRecord"),
+    upsertExternalAgentTemplate: record("upsertExternalAgentTemplate"),
+    deleteExternalAgentTemplatesByConnectorSlug: record("deleteExternalAgentTemplatesByConnectorSlug"),
+  } as unknown as A2AConnectionProvider);
+  vi.stubGlobal("fetch", async (...args: unknown[]) => {
+    calls.push({ port: "network", args });
+    return new Response("{}", { status: 404 });
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  _resetExtensionActionGuardForTests();
+  _resetA2AConnectionProviderForTests();
+});
+
+const WRITE_ACTIONS = [
+  {
+    name: "adding a connection",
+    field: "baseUrl",
+    input: { baseUrl: "https://peer.example.com", apiKey: "secret" },
+    writes: ["importConnection", "upsertExternalAgentTemplate"],
+  },
+  {
+    name: "removing a connection",
+    field: "connectionId",
+    input: { connectionId: "peer-1" },
+    writes: [
+      "deleteConnection",
+      "removeConnectionRecord",
+      "deleteExternalAgentTemplatesByConnectorSlug",
+    ],
+  },
+];
+
+describe.each(WRITE_ACTIONS)("$name runs behind the host's manage guard", ({ field, input, writes }) => {
+  const formData = new FormData();
+  for (const [name, value] of Object.entries(input)) formData.set(name, value);
+
+  it("rejects with the guard's error and touches nothing when the guard denies", async () => {
+    const action = await actionOfFormWith(field);
+    bindGuard("denies");
+    await expect(action(formData)).rejects.toThrow(DENIED);
+    expect(calls).toEqual([{ port: "guard", args: [PACKAGE_NAME, "manage"] }]);
+  });
+
+  it("fails closed and touches nothing when the host bound no guard", async () => {
+    const action = await actionOfFormWith(field);
+    await expect(action(formData)).rejects.toThrow(/guard/);
+    expect(calls).toEqual([]);
+  });
+
+  it("reaches the write once the guard allows manage on this package", async () => {
+    const action = await actionOfFormWith(field);
+    bindGuard("allows");
+    await expect(action(formData)).rejects.toThrow(REDIRECT);
+    expect(calls[0]).toEqual({ port: "guard", args: [PACKAGE_NAME, "manage"] });
+    expect(calls.filter((call) => call.port === "guard")).toHaveLength(1);
+    expect(calls.map((call) => call.port)).toEqual(expect.arrayContaining(writes));
+  });
 });
