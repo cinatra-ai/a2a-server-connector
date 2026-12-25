@@ -1,31 +1,21 @@
 // @vitest-environment node
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const root = new URL("../../", import.meta.url);
-const svg = readFileSync(new URL("cinatra/logo.svg", root), "utf8");
+const logo = new URL("cinatra/logo.svg", root);
 
-// The mark is the A2A project's own icon in one colour. Core keeps a declared
-// `cinatra.logo` as it is or drops it whole (sanitizeSvgToDataUri in
-// cinatra-ai/cinatra), so the file is held to the few elements and attributes
-// it uses, all of which that step allows, and to its size limit.
+// The digest of the reviewed file, the A2A project's own icon. A new picture
+// means a new digest here and a look at it, in core's tile as well: core drops
+// a file that its cleaning step refuses.
+const REVIEWED_SHA256 = "2b6384bbffff54aec60932807dbbc75962cc5a34014f8f33ca29fc0eac2cbad0";
+
 describe("cinatra/logo.svg", () => {
-  it("is the declared logo and every shape of it has the A2A colour", () => {
+  it("is the declared logo, byte for byte the reviewed file", () => {
     const manifest = JSON.parse(readFileSync(new URL("package.json", root), "utf8"));
     expect(manifest.cinatra.logo).toBe("./cinatra/logo.svg");
-
-    expect(Buffer.byteLength(svg, "utf8")).toBeLessThanOrEqual(16 * 1024);
-    expect(svg).toMatch(/^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="[-\d. ]+"><title>A2A<\/title>/);
-
-    const shapes = [...svg.matchAll(/<([^/\s>]+)([^>]*)>/g)].filter(
-      ([, tag]) => !["svg", "title", "desc"].includes(tag),
-    );
-    expect(shapes).toHaveLength(5);
-    for (const [element, tag, attributes] of shapes) {
-      expect(["path", "polygon"], element).toContain(tag);
-      expect(attributes.match(/\sfill="([^"]*)"/)?.[1], element).toBe("#2874d7");
-      const names = [...attributes.matchAll(/\s([^\s=]+)=/g)].map((match) => match[1]).sort();
-      expect(names, element).toEqual(tag === "path" ? ["d", "fill"] : ["fill", "points"]);
-    }
+    expect(existsSync(logo)).toBe(true);
+    expect(createHash("sha256").update(readFileSync(logo)).digest("hex")).toBe(REVIEWED_SHA256);
   });
 });
