@@ -5,39 +5,27 @@ import { describe, expect, it } from "vitest";
 const root = new URL("../../", import.meta.url);
 const svg = readFileSync(new URL("cinatra/logo.svg", root), "utf8");
 
-// The rules of core's cleaning step for a declared `cinatra.logo`
-// (cinatra-ai/cinatra, sanitizeSvgToDataUri). Core keeps the file as it is or
-// drops it whole, so a file that passes these rules keeps all its colours.
-const TAGS = new Set(
-  "svg g path rect circle ellipse line polyline polygon defs lineargradient radialgradient stop clippath mask symbol title desc metadata text tspan".split(" "),
-);
-const ATTRS = new Set(
-  "id class viewbox width height x y x1 y1 x2 y2 cx cy r rx ry fx fy fr d points transform fill fill-opacity fill-rule stroke stroke-width stroke-linecap stroke-linejoin stroke-miterlimit stroke-dasharray stroke-dashoffset stroke-opacity opacity clip-path clip-rule mask offset stop-color stop-opacity gradientunits gradienttransform spreadmethod preserveaspectratio version color vector-effect shape-rendering color-interpolation color-interpolation-filters role aria-hidden aria-label focusable".split(" "),
-);
-
+// The mark is the A2A project's own icon in one colour. Core keeps a declared
+// `cinatra.logo` as it is or drops it whole (sanitizeSvgToDataUri in
+// cinatra-ai/cinatra), so the file is held to the few elements and attributes
+// it uses, all of which that step allows, and to its size limit.
 describe("cinatra/logo.svg", () => {
-  it("is the declared logo and passes core's cleaning step with all its colours", () => {
+  it("is the declared logo and every shape of it has the A2A colour", () => {
     const manifest = JSON.parse(readFileSync(new URL("package.json", root), "utf8"));
     expect(manifest.cinatra.logo).toBe("./cinatra/logo.svg");
 
     expect(Buffer.byteLength(svg, "utf8")).toBeLessThanOrEqual(16 * 1024);
-    expect(svg.trim()).toMatch(/^<svg[\s>]/);
-    expect(svg).not.toMatch(/&#|\\|<!doctype|<!entity|<!\[cdata/i);
-    expect(svg).not.toMatch(/url\(\s*['"]?\s*(?!#)/i);
-    for (const [, tag] of svg.matchAll(/<\s*\/?\s*([a-zA-Z_][\w.:-]*)/g)) {
-      expect(TAGS.has(tag.toLowerCase()), tag).toBe(true);
-    }
-    for (const [, name] of svg.matchAll(/[\s"'/]([a-zA-Z_][\w.:-]*)\s*=/g)) {
-      const attr = name.toLowerCase();
-      if (attr !== "xmlns") expect(ATTRS.has(attr), attr).toBe(true);
-    }
+    expect(svg).toMatch(/^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="[-\d. ]+"><title>A2A<\/title>/);
 
-    expect(svg).toContain("<title>A2A</title>");
-    const colours = [
-      ...new Set(
-        [...svg.matchAll(/(?:fill|stroke|stop-color)="(#[0-9a-fA-F]+)"/g)].map((match) => match[1].toLowerCase()),
-      ),
-    ].sort();
-    expect(colours).toEqual(["#2874d7"]);
+    const shapes = [...svg.matchAll(/<([^/\s>]+)([^>]*)>/g)].filter(
+      ([, tag]) => !["svg", "title", "desc"].includes(tag),
+    );
+    expect(shapes).toHaveLength(5);
+    for (const [element, tag, attributes] of shapes) {
+      expect(["path", "polygon"], element).toContain(tag);
+      expect(attributes.match(/\sfill="([^"]*)"/)?.[1], element).toBe("#2874d7");
+      const names = [...attributes.matchAll(/\s([^\s=]+)=/g)].map((match) => match[1]).sort();
+      expect(names, element).toEqual(tag === "path" ? ["d", "fill"] : ["fill", "points"]);
+    }
   });
 });
