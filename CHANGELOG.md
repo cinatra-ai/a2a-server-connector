@@ -27,6 +27,7 @@ project's merged pull request and release-tag history.
 
 ## Unreleased
 
+- Changed: `cinatra/logo.svg` is now the A2A protocol's own icon, from the a2aproject/A2A repository (Apache License 2.0).
 - docs(readme): expand README to the org standard (#17) (#18)
 - fix(ui): shadcn raw-element fixes + ramp ui-gate to error (#19)
 - ci: adopt source-leak-gate (#20)
